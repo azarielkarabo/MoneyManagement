@@ -63,6 +63,30 @@ public class MoneyManagementPermissionDefinitionProvider : PermissionDefinitionP
         accounts.AddChild(MoneyManagementPermissions.Accounts.Edit, L("Permission:Accounts.Edit"));
         accounts.AddChild(MoneyManagementPermissions.Accounts.Delete, L("Permission:Accounts.Delete"));
         accounts.AddChild(MoneyManagementPermissions.Accounts.Transfer, L("Permission:Accounts.Transfer"));
+
+        var organisations = myGroup.AddPermission(MoneyManagementPermissions.Organisations.Default, L("Permission:Organisations"));
+        organisations.AddChild(MoneyManagementPermissions.Organisations.Create, L("Permission:Organisations.Create"));
+        organisations.AddChild(MoneyManagementPermissions.Organisations.Edit, L("Permission:Organisations.Edit"));
+        organisations.AddChild(MoneyManagementPermissions.Organisations.Delete, L("Permission:Organisations.Delete"));
+
+        var contributions = myGroup.AddPermission(MoneyManagementPermissions.Contributions.Default, L("Permission:Contributions"));
+        contributions.AddChild(MoneyManagementPermissions.Contributions.Create, L("Permission:Contributions.Create"));
+        contributions.AddChild(MoneyManagementPermissions.Contributions.Edit, L("Permission:Contributions.Edit"));
+        contributions.AddChild(MoneyManagementPermissions.Contributions.Delete, L("Permission:Contributions.Delete"));
+        contributions.AddChild(MoneyManagementPermissions.Contributions.ManageStatus, L("Permission:Contributions.ManageStatus"));
+
+        var contributionPayments = myGroup.AddPermission(MoneyManagementPermissions.ContributionPayments.Default, L("Permission:ContributionPayments"));
+        contributionPayments.AddChild(MoneyManagementPermissions.ContributionPayments.Create, L("Permission:ContributionPayments.Create"));
+        contributionPayments.AddChild(MoneyManagementPermissions.ContributionPayments.Edit, L("Permission:ContributionPayments.Edit"));
+        contributionPayments.AddChild(MoneyManagementPermissions.ContributionPayments.Reverse, L("Permission:ContributionPayments.Reverse"));
+
+        var contributionExpenses = myGroup.AddPermission(MoneyManagementPermissions.ContributionExpenses.Default, L("Permission:ContributionExpenses"));
+        contributionExpenses.AddChild(MoneyManagementPermissions.ContributionExpenses.Create, L("Permission:ContributionExpenses.Create"));
+        contributionExpenses.AddChild(MoneyManagementPermissions.ContributionExpenses.Edit, L("Permission:ContributionExpenses.Edit"));
+        contributionExpenses.AddChild(MoneyManagementPermissions.ContributionExpenses.Reverse, L("Permission:ContributionExpenses.Reverse"));
+
+        var organisationReports = myGroup.AddPermission(MoneyManagementPermissions.OrganisationReports.Default, L("Permission:OrganisationReports"));
+        organisationReports.AddChild(MoneyManagementPermissions.OrganisationReports.Export, L("Permission:OrganisationReports.Export"));
     }
 
     private static LocalizableString L(string name)

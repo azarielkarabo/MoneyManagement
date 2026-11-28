@@ -1,4 +1,5 @@
 ﻿using Money.Management.Entities;
+using Money.Management.Organisations;
 using Microsoft.EntityFrameworkCore;
 using Volo.Abp.AuditLogging.EntityFrameworkCore;
 using Volo.Abp.BackgroundJobs.EntityFrameworkCore;
@@ -71,6 +72,12 @@ public class MoneyManagementDbContext :
     public DbSet<AccountTransfer> AccountTransfers { get; set; }
     public DbSet<ExpenseEntry> ExpenseEntries { get; set; }
     public DbSet<CapitalTransaction> CapitalTransactions { get; set; }
+
+    // Organisations / Societies and event contributions
+    public DbSet<Organisation> Organisations { get; set; }
+    public DbSet<Contribution> Contributions { get; set; }
+    public DbSet<ContributionPayment> ContributionPayments { get; set; }
+    public DbSet<ContributionExpense> ContributionExpenses { get; set; }
 
     public MoneyManagementDbContext(DbContextOptions<MoneyManagementDbContext> options)
         : base(options)
@@ -636,6 +643,8 @@ public class MoneyManagementDbContext :
             b.HasIndex(x => new { x.BorrowerId, x.IsPrimary });
         });
 
+        ConfigureOrganisations(builder);
+
         builder.ConfigurePermissionManagement();
         builder.ConfigureSettingManagement();
         builder.ConfigureBackgroundJobs();
@@ -647,5 +656,91 @@ public class MoneyManagementDbContext :
         builder.ConfigureBlobStoring();
 
         builder.Entity<IdentityUser>().Navigation(b => b.Roles).AutoInclude();
+    }
+
+    // ============ Organisations / Contributions ============
+    // Payments and expenses are never deleted (no soft delete, FKs restrict). Totals are not stored.
+    private static void ConfigureOrganisations(ModelBuilder builder)
+    {
+        builder.Entity<Organisation>(b =>
+        {
+            b.ToTable("Organisations");
+            b.ConfigureByConvention();
+
+            b.Property(x => x.Name).IsRequired().HasMaxLength(OrganisationConsts.MaxNameLength);
+            b.Property(x => x.Description).HasMaxLength(OrganisationConsts.MaxDescriptionLength);
+            b.Property(x => x.ContactNumber).HasMaxLength(OrganisationConsts.MaxContactNumberLength);
+
+            b.HasIndex(x => new { x.UserId, x.Name });
+            b.HasIndex(x => new { x.UserId, x.Status });
+        });
+
+        builder.Entity<Contribution>(b =>
+        {
+            b.ToTable("Contributions");
+            b.ConfigureByConvention();
+
+            b.Property(x => x.Name).IsRequired().HasMaxLength(OrganisationConsts.MaxContributionNameLength);
+            b.Property(x => x.Description).HasMaxLength(OrganisationConsts.MaxContributionDescriptionLength);
+            b.Property(x => x.ExpectedAmount).HasColumnType("decimal(18,2)");
+            b.Property(x => x.TargetAmount).HasColumnType("decimal(18,2)");
+            b.Property(x => x.CancellationReason).HasMaxLength(OrganisationConsts.MaxReasonLength);
+
+            b.HasOne<Organisation>()
+                .WithMany()
+                .HasForeignKey(x => x.OrganisationId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            b.HasIndex(x => new { x.OrganisationId, x.Status });
+            b.HasIndex(x => x.StartDate);
+        });
+
+        builder.Entity<ContributionPayment>(b =>
+        {
+            b.ToTable("ContributionPayments");
+            b.ConfigureByConvention();
+
+            b.Property(x => x.ContributorName).IsRequired().HasMaxLength(OrganisationConsts.MaxContributorNameLength);
+            b.Property(x => x.NormalizedContributorName).IsRequired().HasMaxLength(OrganisationConsts.MaxContributorNameLength);
+            b.Property(x => x.Amount).IsRequired().HasColumnType("decimal(18,2)");
+            b.Property(x => x.ReferenceNumber).HasMaxLength(OrganisationConsts.MaxReferenceNumberLength);
+            b.Property(x => x.Notes).HasMaxLength(OrganisationConsts.MaxNotesLength);
+            b.Property(x => x.ReversalReason).HasMaxLength(OrganisationConsts.MaxReasonLength);
+
+            b.HasOne<Contribution>()
+                .WithMany()
+                .HasForeignKey(x => x.ContributionId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            b.HasIndex(x => new { x.ContributionId, x.PaymentDate });
+            b.HasIndex(x => new { x.ContributionId, x.NormalizedContributorName });
+
+            // A repeated submission (double click / retry) can't create a second payment.
+            b.HasIndex(x => new { x.ContributionId, x.ClientRequestId })
+                .IsUnique()
+                .HasFilter("[ClientRequestId] IS NOT NULL");
+        });
+
+        builder.Entity<ContributionExpense>(b =>
+        {
+            b.ToTable("ContributionExpenses");
+            b.ConfigureByConvention();
+
+            b.Property(x => x.Description).IsRequired().HasMaxLength(OrganisationConsts.MaxExpenseDescriptionLength);
+            b.Property(x => x.Amount).IsRequired().HasColumnType("decimal(18,2)");
+            b.Property(x => x.Notes).HasMaxLength(OrganisationConsts.MaxNotesLength);
+            b.Property(x => x.ReversalReason).HasMaxLength(OrganisationConsts.MaxReasonLength);
+
+            b.HasOne<Contribution>()
+                .WithMany()
+                .HasForeignKey(x => x.ContributionId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            b.HasIndex(x => new { x.ContributionId, x.ExpenseDate });
+
+            b.HasIndex(x => new { x.ContributionId, x.ClientRequestId })
+                .IsUnique()
+                .HasFilter("[ClientRequestId] IS NOT NULL");
+        });
     }
 }

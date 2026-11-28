@@ -85,4 +85,47 @@ public static class MoneyManagementPermissions
         public const string Delete = Default + ".Delete";
         public const string Transfer = Default + ".Transfer";
     }
+
+    // ── Organisations / Societies (always scoped to the user's own organisations) ──
+
+    public static class Organisations
+    {
+        public const string Default = GroupName + ".Organisations";
+        public const string Create = Default + ".Create";
+        public const string Edit = Default + ".Edit";
+        public const string Delete = Default + ".Delete";
+    }
+
+    public static class Contributions
+    {
+        public const string Default = GroupName + ".Contributions";
+        public const string Create = Default + ".Create";
+        public const string Edit = Default + ".Edit";
+        public const string Delete = Default + ".Delete";
+
+        /// <summary>Close, reopen and cancel.</summary>
+        public const string ManageStatus = Default + ".ManageStatus";
+    }
+
+    public static class ContributionPayments
+    {
+        public const string Default = GroupName + ".ContributionPayments";
+        public const string Create = Default + ".Create";
+        public const string Edit = Default + ".Edit";
+        public const string Reverse = Default + ".Reverse";
+    }
+
+    public static class ContributionExpenses
+    {
+        public const string Default = GroupName + ".ContributionExpenses";
+        public const string Create = Default + ".Create";
+        public const string Edit = Default + ".Edit";
+        public const string Reverse = Default + ".Reverse";
+    }
+
+    public static class OrganisationReports
+    {
+        public const string Default = GroupName + ".OrganisationReports";
+        public const string Export = Default + ".Export";
+    }
 }

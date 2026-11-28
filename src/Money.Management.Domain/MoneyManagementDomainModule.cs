@@ -1,4 +1,7 @@
 using Money.Management.BlobContainers;
+using Money.Management.Entities;
+using Volo.Abp;
+using Volo.Abp.Auditing;
 using Money.Management.Localization;
 using Money.Management.MultiTenancy;
 using Microsoft.Extensions.DependencyInjection;
@@ -46,6 +49,18 @@ public class MoneyManagementDomainModule : AbpModule
         Configure<AbpMultiTenancyOptions>(options =>
         {
             options.IsEnabled = MultiTenancyConsts.IsEnabled;
+        });
+
+        // Organisations/contributions handle other people's money: keep the before/after values of every change
+        // (corrections, reversals, status changes) in ABP's entity change history.
+        Configure<AbpAuditingOptions>(options =>
+        {
+            options.EntityHistorySelectors.Add(new NamedTypeSelector(
+                "OrganisationContributions",
+                type => type == typeof(Organisation)
+                        || type == typeof(Contribution)
+                        || type == typeof(ContributionPayment)
+                        || type == typeof(ContributionExpense)));
         });
 
         // Profile pictures live in the database blob store (AbpBlobContainers/AbpBlobs tables).

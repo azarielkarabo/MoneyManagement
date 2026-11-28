@@ -39,6 +39,27 @@ public class MoneyManagementAccountHolderRoleDataSeedContributor : IDataSeedCont
         $"{GroupName}.Accounts.Edit",
         $"{GroupName}.Accounts.Delete",
         $"{GroupName}.Accounts.Transfer",
+
+        // Organisations / societies and their event contributions (always scoped to the user's own organisations)
+        $"{GroupName}.Organisations",
+        $"{GroupName}.Organisations.Create",
+        $"{GroupName}.Organisations.Edit",
+        $"{GroupName}.Organisations.Delete",
+        $"{GroupName}.Contributions",
+        $"{GroupName}.Contributions.Create",
+        $"{GroupName}.Contributions.Edit",
+        $"{GroupName}.Contributions.Delete",
+        $"{GroupName}.Contributions.ManageStatus",
+        $"{GroupName}.ContributionPayments",
+        $"{GroupName}.ContributionPayments.Create",
+        $"{GroupName}.ContributionPayments.Edit",
+        $"{GroupName}.ContributionPayments.Reverse",
+        $"{GroupName}.ContributionExpenses",
+        $"{GroupName}.ContributionExpenses.Create",
+        $"{GroupName}.ContributionExpenses.Edit",
+        $"{GroupName}.ContributionExpenses.Reverse",
+        $"{GroupName}.OrganisationReports",
+        $"{GroupName}.OrganisationReports.Export",
     };
 
     private readonly IIdentityRoleRepository _roleRepository;
