@@ -48,12 +48,23 @@ namespace Money.Management.Services.Organisations
                 _ => throw new ArgumentOutOfRangeException(nameof(input.ReportType)),
             };
 
+            if (data.ShowOrganisationColumn)
+                AddOrganisationColumn(report, data);
+
             report.ReportType = input.ReportType;
-            report.OrganisationName = data.Organisation.Name;
-            report.ContributionName = data.SingleContribution?.Name;
+            report.OrganisationName = data.Organisation?.Name ?? AllOrganisations;
+            report.ContributionNames = data.SelectedContributions.Select(c => c.Name).ToList();
+            report.ContributionName = data.SelectedContributions.Count switch
+            {
+                0 => null,
+                <= 3 => string.Join(", ", data.SelectedContributions.Select(c => c.Name)),
+                var n => $"{n} selected events",
+            };
             report.FromDate = input.FromDate?.Date;
             report.ToDate = input.ToDate?.Date;
             report.GeneratedAt = Clock.Now;
+            report.GeneratedBy = (await GetUserNamesAsync(new Guid?[] { CurrentUserId })).GetValueOrDefault(CurrentUserId) ?? CurrentUser.UserName;
+            report.Summary = BuildSummary(data);
             report.Notes.Add(CurrencyNote);
             return report;
         }
@@ -68,11 +79,23 @@ namespace Money.Management.Services.Organisations
 
         // ── Data ───────────────────────────────────────────────────────────────
 
+        private const string AllOrganisations = "All organisations";
+
         private sealed class ReportData
         {
-            public Organisation Organisation { get; init; } = null!;
-            public Contribution? SingleContribution { get; init; }
+            /// <summary>The organisation reported on; null means all of the user's organisations.</summary>
+            public Organisation? Organisation { get; init; }
+
+            /// <summary>Events the user picked; empty means every event in scope.</summary>
+            public List<Contribution> SelectedContributions { get; init; } = new();
+
+            /// <summary>The events in the report (selected ones, or all in scope).</summary>
             public List<Contribution> Contributions { get; init; } = new();
+            public Dictionary<Guid, string> OrganisationNames { get; init; } = new();
+
+            /// <summary>Rows span more than one organisation: say which one each row belongs to.</summary>
+            public bool ShowOrganisationColumn =>
+                Organisation == null && Contributions.Select(c => c.OrganisationId).Distinct().Count() > 1;
 
             /// <summary>Payments/expenses in the period, reversed included (callers decide).</summary>
             public List<ContributionPayment> Payments { get; init; } = new();
@@ -85,16 +108,31 @@ namespace Money.Management.Services.Organisations
 
         private async Task<ReportData> LoadAsync(OrganisationReportInput input)
         {
-            var organisation = await ContributionManager.GetOwnedOrganisationAsync(input.OrganisationId, CurrentUserId);
+            var userId = CurrentUserId;
+            var organisation = input.OrganisationId.HasValue
+                ? await ContributionManager.GetOwnedOrganisationAsync(input.OrganisationId.Value, userId)
+                : null;
 
-            var contributions = await ContributionRepository.GetListAsync(c => c.OrganisationId == organisation.Id);
-            Contribution? single = null;
-            if (input.ContributionId.HasValue)
+            // Only the user's own (non-deleted) events, optionally within one organisation.
+            var contributions = await AsyncExecuter.ToListAsync(
+                await ContributionManager.GetOwnedContributionsQueryAsync(userId, organisation?.Id));
+
+            var selectedIds = input.GetSelectedContributionIds();
+            var selected = new List<Contribution>();
+            if (selectedIds.Count > 0)
             {
-                single = contributions.FirstOrDefault(c => c.Id == input.ContributionId.Value)
-                    ?? throw new EntityNotFoundException(typeof(Contribution), input.ContributionId.Value);
-                contributions = new List<Contribution> { single };
+                // Every requested event must be the user's (and in the chosen organisation): no silent partial reports.
+                var missing = selectedIds.FirstOrDefault(id => contributions.All(c => c.Id != id));
+                if (missing != Guid.Empty)
+                    throw new EntityNotFoundException(typeof(Contribution), missing);
+
+                selected = contributions.Where(c => selectedIds.Contains(c.Id)).ToList();
+                contributions = selected;
             }
+
+            var organisationIds = contributions.Select(c => c.OrganisationId).Distinct().ToList();
+            var organisationNames = (await OrganisationRepository.GetListAsync(o => o.UserId == userId && organisationIds.Contains(o.Id)))
+                .ToDictionary(o => o.Id, o => o.Name);
 
             var ids = contributions.Select(c => c.Id).ToList();
             var from = input.FromDate?.Date;
@@ -116,8 +154,13 @@ namespace Money.Management.Services.Organisations
             return new ReportData
             {
                 Organisation = organisation,
-                SingleContribution = single,
-                Contributions = contributions.OrderBy(c => c.StartDate).ThenBy(c => c.Name).ToList(),
+                SelectedContributions = selected.OrderBy(c => c.StartDate).ThenBy(c => c.Name).ToList(),
+                Contributions = contributions
+                    .OrderBy(c => organisationNames.GetValueOrDefault(c.OrganisationId))
+                    .ThenBy(c => c.StartDate)
+                    .ThenBy(c => c.Name)
+                    .ToList(),
+                OrganisationNames = organisationNames,
                 Payments = payments.OrderBy(p => p.PaymentDate).ThenBy(p => p.CreationTime).ToList(),
                 Expenses = expenses.OrderBy(e => e.ExpenseDate).ThenBy(e => e.CreationTime).ToList(),
                 UserNames = userNames,
@@ -138,6 +181,47 @@ namespace Money.Management.Services.Organisations
                 payments.Select(p => p.NormalizedContributorName).Distinct().Count());
         }
 
+        /// <summary>
+        /// Headline figures. A contributor statement is about one person, so it counts only their payments
+        /// (and no expenses); every other report covers all transactions in scope.
+        /// </summary>
+        private static ReportSummaryDto BuildSummary(ReportData data)
+        {
+            IEnumerable<ContributionPayment> payments = data.Payments;
+            IEnumerable<ContributionExpense> expenses = data.Expenses;
+
+            if (data.Input.ReportType == OrganisationReportType.ContributorStatement)
+            {
+                var name = ContributionRules.NormalizeContributorName(data.Input.ContributorName);
+                payments = payments.Where(p => p.NormalizedContributorName == name);
+                expenses = Enumerable.Empty<ContributionExpense>();
+            }
+
+            var activePayments = payments.Where(p => !p.IsReversed).ToList();
+            var activeExpenses = expenses.Where(e => !e.IsReversed).ToList();
+            var reversed = payments.Where(p => p.IsReversed).Select(p => p.Amount)
+                .Concat(expenses.Where(e => e.IsReversed).Select(e => e.Amount))
+                .ToList();
+
+            var collected = activePayments.Sum(p => p.Amount);
+            var spent = activeExpenses.Sum(e => e.Amount);
+
+            return new ReportSummaryDto
+            {
+                TotalCollected = collected,
+                PaymentCount = activePayments.Count,
+                TotalExpenses = spent,
+                ExpenseCount = activeExpenses.Count,
+                AvailableBalance = collected - spent,
+                ContributorCount = activePayments.Select(p => p.NormalizedContributorName).Distinct().Count(),
+                EventCount = data.Input.ReportType == OrganisationReportType.ContributorStatement
+                    ? activePayments.Select(p => p.ContributionId).Distinct().Count()
+                    : data.Contributions.Count,
+                ReversedCount = reversed.Count,
+                ReversedAmount = reversed.Sum(),
+            };
+        }
+
         // ── Reports ────────────────────────────────────────────────────────────
 
         private static OrganisationReportDto BuildFinancialSummary(ReportData data)
@@ -147,6 +231,7 @@ namespace Money.Management.Services.Organisations
                 ("status", "Status", ReportColumnType.Text),
                 ("startDate", "Start date", ReportColumnType.Date),
                 ("target", "Target", ReportColumnType.Money),
+                ("contributors", "Contributors", ReportColumnType.Number),
                 ("collected", "Collected", ReportColumnType.Money),
                 ("expenses", "Expenses", ReportColumnType.Money),
                 ("balance", "Event balance", ReportColumnType.Money));
@@ -154,7 +239,8 @@ namespace Money.Management.Services.Organisations
             foreach (var c in data.Contributions)
             {
                 var f = FinancialsOf(data, c);
-                report.Rows.Add(Row(c.Name, StatusLabel(c.Status), c.StartDate, c.TargetAmount, f.TotalCollected, f.TotalExpenses, f.EventBalance));
+                report.Rows.Add(Row(c.Id, c.Name, StatusLabel(c.Status), c.StartDate, c.TargetAmount, f.ContributorCount,
+                    f.TotalCollected, f.TotalExpenses, f.EventBalance));
             }
 
             var collected = data.Payments.Where(p => !p.IsReversed).Sum(p => p.Amount);
@@ -184,7 +270,7 @@ namespace Money.Management.Services.Organisations
             foreach (var c in data.Contributions)
             {
                 var f = FinancialsOf(data, c);
-                report.Rows.Add(Row(c.Name, StatusLabel(c.Status), c.DueDate, c.ExpectedAmount, c.TargetAmount, f.TotalCollected,
+                report.Rows.Add(Row(c.Id, c.Name, StatusLabel(c.Status), c.DueDate, c.ExpectedAmount, c.TargetAmount, f.TotalCollected,
                     f.RemainingTarget, f.CollectionProgress, f.ContributorCount, f.PaymentCount));
             }
 
@@ -245,6 +331,7 @@ namespace Money.Management.Services.Organisations
                 if (p.IsReversed && !data.Input.IncludeReversed) continue;
                 report.Rows.Add(new ReportRowDto
                 {
+                    ContributionId = p.ContributionId,
                     IsReversed = p.IsReversed,
                     Cells = { p.PaymentDate, data.ContributionName(p.ContributionId), MethodLabel(p.PaymentMethod), p.ReferenceNumber, p.Notes, TransactionStatus(p), p.Amount },
                 });
@@ -274,6 +361,7 @@ namespace Money.Management.Services.Organisations
                 if (e.IsReversed && !data.Input.IncludeReversed) continue;
                 report.Rows.Add(new ReportRowDto
                 {
+                    ContributionId = e.ContributionId,
                     IsReversed = e.IsReversed,
                     Cells = { e.ExpenseDate, data.ContributionName(e.ContributionId), e.Description, e.Notes,
                         data.UserNames.GetValueOrDefault(e.RecordedById), TransactionStatus(e), e.Amount },
@@ -312,7 +400,7 @@ namespace Money.Management.Services.Organisations
                 var inMonth = income.GetValueOrDefault(month);
                 var outMonth = spent.GetValueOrDefault(month);
                 running += inMonth - outMonth;
-                report.Rows.Add(Row(month.ToString("MMM yyyy", CultureInfo.InvariantCulture), inMonth, outMonth, inMonth - outMonth, running));
+                report.Rows.Add(Row(null, month.ToString("MMM yyyy", CultureInfo.InvariantCulture), inMonth, outMonth, inMonth - outMonth, running));
             }
 
             var totalIncome = income.Values.Sum();
@@ -333,6 +421,7 @@ namespace Money.Management.Services.Organisations
                 if (p.IsReversed && !data.Input.IncludeReversed) continue;
                 report.Rows.Add(new ReportRowDto
                 {
+                    ContributionId = p.ContributionId,
                     IsReversed = p.IsReversed,
                     Cells = { p.PaymentDate, data.ContributionName(p.ContributionId), p.ContributorName, MethodLabel(p.PaymentMethod),
                         p.ReferenceNumber, p.Notes, data.UserNames.GetValueOrDefault(p.RecordedById), TransactionStatus(p), p.Amount },
@@ -346,7 +435,23 @@ namespace Money.Management.Services.Organisations
             Columns = columns.Select(c => new ReportColumnDto { Key = c.Key, Label = c.Label, Type = c.Type }).ToList(),
         };
 
-        private static ReportRowDto Row(params object?[] cells) => new() { Cells = cells.ToList() };
+        private static ReportRowDto Row(Guid? contributionId, params object?[] cells) => new() { ContributionId = contributionId, Cells = cells.ToList() };
+
+        /// <summary>For reports spanning several organisations: an Organisation column just before the event column.</summary>
+        private static void AddOrganisationColumn(OrganisationReportDto report, ReportData data)
+        {
+            var index = report.Columns.FindIndex(c => c.Key == "event");
+            if (index < 0) return; // e.g. income vs expenses is per month, not per event
+
+            report.Columns.Insert(index, new ReportColumnDto { Key = "organisation", Label = "Organisation", Type = ReportColumnType.Text });
+
+            var organisationOf = data.Contributions.ToDictionary(c => c.Id, c => data.OrganisationNames.GetValueOrDefault(c.OrganisationId));
+            foreach (var row in report.Rows)
+            {
+                var name = row.ContributionId.HasValue ? organisationOf.GetValueOrDefault(row.ContributionId.Value) : null;
+                row.Cells.Insert(index, name);
+            }
+        }
         private static ReportTotalDto Money(string label, decimal value) => new() { Label = label, Value = value, Type = ReportColumnType.Money };
         private static ReportTotalDto Number(string label, decimal value) => new() { Label = label, Value = value, Type = ReportColumnType.Number };
 

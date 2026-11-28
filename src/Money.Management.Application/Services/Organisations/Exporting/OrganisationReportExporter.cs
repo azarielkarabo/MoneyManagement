@@ -8,6 +8,7 @@ using ClosedXML.Excel;
 using Money.Management.Services.Organisations.Dtos;
 using PdfSharp;
 using PdfSharp.Drawing;
+using PdfSharp.Drawing.Layout;
 using PdfSharp.Pdf;
 using Volo.Abp.DependencyInjection;
 
@@ -36,7 +37,9 @@ namespace Money.Management.Services.Organisations.Exporting
 
         private static string FileName(OrganisationReportDto report, string extension)
         {
-            var parts = new[] { report.OrganisationName, report.ContributionName, report.Title, report.GeneratedAt.ToString("yyyy-MM-dd", Invariant) };
+            // One event: name it. Several: the heading's summary would make the file name unwieldy, so leave it out.
+            var eventPart = report.ContributionNames.Count == 1 ? report.ContributionNames[0] : null;
+            var parts = new[] { report.OrganisationName, eventPart, report.Title, report.GeneratedAt.ToString("yyyy-MM-dd", Invariant) };
             var name = string.Join("-", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
             var safe = new string(name.Select(ch => char.IsLetterOrDigit(ch) || ch == '-' ? ch : '-').ToArray());
             while (safe.Contains("--")) safe = safe.Replace("--", "-");
@@ -47,10 +50,12 @@ namespace Money.Management.Services.Organisations.Exporting
         private static List<(string Label, string Value)> Metadata(OrganisationReportDto report)
         {
             var lines = new List<(string, string)> { ("Organisation", report.OrganisationName) };
-            lines.Add(("Contribution / Event", report.ContributionName ?? "All contributions"));
+            // Exports list every selected event, not the on-screen "5 selected events" summary.
+            lines.Add(("Contribution / Event", report.ContributionNames.Count > 0 ? string.Join(", ", report.ContributionNames) : "All contributions"));
             if (!string.IsNullOrWhiteSpace(report.ContributorName)) lines.Add(("Contributor", report.ContributorName));
             lines.Add(("Reporting period", Period(report)));
-            lines.Add(("Generated", report.GeneratedAt.ToString("yyyy-MM-dd HH:mm", Invariant)));
+            lines.Add(("Generated", report.GeneratedAt.ToString("yyyy-MM-dd HH:mm", Invariant)
+                + (string.IsNullOrWhiteSpace(report.GeneratedBy) ? "" : $" by {report.GeneratedBy}")));
             return lines;
         }
 
@@ -308,8 +313,12 @@ namespace Money.Management.Services.Organisations.Exporting
             foreach (var (label, value) in Metadata(report))
             {
                 gfx.DrawString(label + ":", boldFont, XBrushes.Black, new XRect(Margin, y, 120, 12), XStringFormats.TopLeft);
-                gfx.DrawString(value, font, XBrushes.Black, new XRect(Margin + 120, y, width - 120, 12), XStringFormats.TopLeft);
-                y += 12;
+
+                // Wrap long values (e.g. a list of selected events) instead of running off the page.
+                var valueWidth = width - 120;
+                var lines = Math.Max(1, (int)Math.Ceiling(gfx.MeasureString(value, font).Width / (valueWidth * 0.95)));
+                new XTextFormatter(gfx).DrawString(value, font, XBrushes.Black, new XRect(Margin + 120, y, valueWidth, lines * 12), XStringFormats.TopLeft);
+                y += lines * 12;
             }
             y += 10;
 

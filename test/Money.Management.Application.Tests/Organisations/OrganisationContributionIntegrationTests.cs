@@ -518,6 +518,10 @@ namespace Money.Management.Organisations
             register.Rows.Count(r => r.IsReversed).ShouldBe(1);
             register.Totals.Single(t => t.Label == "Total collected").Value.ShouldBe(1_750m);
             register.Totals.Single(t => t.Label == "Reversed amount (excluded)").Value.ShouldBe(400m);
+            register.Summary.ReversedCount.ShouldBe(1);
+            register.Summary.ReversedAmount.ShouldBe(400m);
+            register.Summary.TotalCollected.ShouldBe(1_750m);
+            register.Summary.ContributorCount.ShouldBe(2);
 
             var statement = await Reports.GetReportAsync(new OrganisationReportInput
             {
@@ -527,6 +531,9 @@ namespace Money.Management.Organisations
             });
             statement.ContributorName.ShouldBe("John");
             statement.Totals.Single(t => t.Label == "Total contributed").Value.ShouldBe(750m);
+            statement.Summary.TotalCollected.ShouldBe(750m); // only John's payments
+            statement.Summary.TotalExpenses.ShouldBe(0m);
+            statement.Summary.ContributorCount.ShouldBe(1);
 
             var summary = await Reports.GetReportAsync(new OrganisationReportInput { OrganisationId = org.Id, ReportType = OrganisationReportType.OrganisationFinancialSummary });
             summary.Totals.Single(t => t.Label == "Available balance").Value.ShouldBe(-250m);
@@ -546,6 +553,99 @@ namespace Money.Management.Organisations
                 OrganisationId = org.Id,
                 ReportType = OrganisationReportType.ContributorStatement,
             }));
+        }
+
+        [Fact]
+        public async Task Reports_can_span_all_organisations_and_any_selection_of_events()
+        {
+            Guid foreignEventId;
+            using (SignInAs(UserB))
+            {
+                var foreignOrg = await CreateOrganisationAsync("Someone else's club");
+                var foreignEvent = await CreateContributionAsync(foreignOrg.Id, "Their event");
+                await PayAsync(foreignEvent.Id, "Outsider", 9_999m);
+                foreignEventId = foreignEvent.Id;
+            }
+
+            using var _ = SignInAs(UserA);
+
+            var choir = await CreateOrganisationAsync("CVC Choral");
+            var society = await CreateOrganisationAsync("Pretoria Community Society");
+            var yearEnd = await CreateContributionAsync(choir.Id, "Year End Function");
+            var outing = await CreateContributionAsync(choir.Id, "December Outing");
+            var agm = await CreateContributionAsync(society.Id, "Annual General Meeting");
+            await PayAsync(yearEnd.Id, "John", 2_210m);
+            await PayAsync(outing.Id, "Mary", 300m);
+            await PayAsync(agm.Id, "Peter", 100m);
+            await SpendAsync(outing.Id, "Bus", 50m);
+
+            // No organisation chosen: every organisation of the user, with an Organisation column.
+            var all = await Reports.GetReportAsync(new OrganisationReportInput { ReportType = OrganisationReportType.OrganisationFinancialSummary });
+            all.OrganisationName.ShouldBe("All organisations");
+            all.ContributionName.ShouldBeNull();
+            all.Columns[0].Key.ShouldBe("organisation");
+            all.Rows.Count.ShouldBe(3);
+            all.Rows.ShouldAllBe(r => r.ContributionId.HasValue);
+            all.Rows.Select(r => (string?)r.Cells[0]).Distinct().OrderBy(n => n).ShouldBe(new[] { "CVC Choral", "Pretoria Community Society" });
+            all.Totals.Single(t => t.Label == "Total collected").Value.ShouldBe(2_610m); // the other user's R9,999 is not included
+            all.Totals.Single(t => t.Label == "Total expenses").Value.ShouldBe(50m);
+            all.Summary.TotalCollected.ShouldBe(2_610m);
+            all.Summary.PaymentCount.ShouldBe(3);
+            all.Summary.TotalExpenses.ShouldBe(50m);
+            all.Summary.ExpenseCount.ShouldBe(1);
+            all.Summary.AvailableBalance.ShouldBe(2_560m);
+            all.Summary.ContributorCount.ShouldBe(3);
+            all.Summary.EventCount.ShouldBe(3);
+            all.GeneratedBy.ShouldNotBeNullOrWhiteSpace();
+
+            // Several events, across organisations.
+            var picked = await Reports.GetReportAsync(new OrganisationReportInput
+            {
+                ReportType = OrganisationReportType.ContributorPaymentRegister,
+                ContributionIds = new() { outing.Id, agm.Id },
+            });
+            picked.ContributionNames.ShouldBe(new[] { "December Outing", "Annual General Meeting" }, ignoreOrder: true);
+            picked.Rows.Count.ShouldBe(2);
+            picked.Columns.ShouldContain(c => c.Key == "organisation");
+            picked.Totals.Single(t => t.Label == "Total collected").Value.ShouldBe(400m);
+
+            // Several events within one organisation: no Organisation column needed.
+            var oneOrg = await Reports.GetReportAsync(new OrganisationReportInput
+            {
+                ReportType = OrganisationReportType.ContributionCollection,
+                OrganisationId = choir.Id,
+                ContributionIds = new() { yearEnd.Id, outing.Id },
+            });
+            oneOrg.OrganisationName.ShouldBe("CVC Choral");
+            oneOrg.Columns.ShouldNotContain(c => c.Key == "organisation");
+            oneOrg.Totals.Single(t => t.Label == "Total collected").Value.ShouldBe(2_510m);
+
+            // An event outside the chosen organisation, or someone else's event, is refused.
+            await Should.ThrowAsync<EntityNotFoundException>(() => Reports.GetReportAsync(new OrganisationReportInput
+            {
+                ReportType = OrganisationReportType.ContributionCollection,
+                OrganisationId = choir.Id,
+                ContributionIds = new() { agm.Id },
+            }));
+            await Should.ThrowAsync<EntityNotFoundException>(() => Reports.GetReportAsync(new OrganisationReportInput
+            {
+                ReportType = OrganisationReportType.ContributorPaymentRegister,
+                ContributionIds = new() { yearEnd.Id, foreignEventId },
+            }));
+
+            // A cross-organisation export lists the organisation and every selected event.
+            var csv = await Reports.GetExportAsync(new OrganisationReportExportInput
+            {
+                ReportType = OrganisationReportType.ContributorPaymentRegister,
+                ContributionIds = new() { outing.Id, agm.Id },
+                Format = ReportExportFormat.Csv,
+            });
+            using var reader = new StreamReader(csv.GetStream());
+            var text = await reader.ReadToEndAsync();
+            text.ShouldContain("All organisations");
+            text.ShouldContain("December Outing");
+            text.ShouldContain("Annual General Meeting");
+            text.ShouldContain("Organisation,Contribution / Event");
         }
 
         [Theory]

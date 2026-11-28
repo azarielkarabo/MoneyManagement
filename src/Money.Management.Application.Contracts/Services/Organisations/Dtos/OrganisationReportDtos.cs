@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
+using System.Linq;
 using Money.Management.Organisations;
 
 namespace Money.Management.Services.Organisations.Dtos
@@ -39,11 +40,21 @@ namespace Money.Management.Services.Organisations.Dtos
         [EnumDataType(typeof(OrganisationReportType))]
         public OrganisationReportType ReportType { get; set; }
 
-        [Required]
-        public Guid OrganisationId { get; set; }
+        /// <summary>Limit to one organisation; leave empty to report across all of the user's organisations.</summary>
+        public Guid? OrganisationId { get; set; }
 
-        /// <summary>Limit to one contribution/event.</summary>
+        /// <summary>Limit to these contributions/events (any organisation); leave empty for every event in scope.</summary>
+        public List<Guid>? ContributionIds { get; set; }
+
+        /// <summary>Limit to one contribution/event (shorthand for a single <see cref="ContributionIds"/> entry).</summary>
         public Guid? ContributionId { get; set; }
+
+        public List<Guid> GetSelectedContributionIds()
+        {
+            var ids = new List<Guid>(ContributionIds ?? new List<Guid>());
+            if (ContributionId.HasValue) ids.Add(ContributionId.Value);
+            return ids.Where(id => id != Guid.Empty).Distinct().ToList();
+        }
 
         /// <summary>Required for <see cref="OrganisationReportType.ContributorStatement"/>.</summary>
         [StringLength(OrganisationConsts.MaxContributorNameLength)]
@@ -62,6 +73,9 @@ namespace Money.Management.Services.Organisations.Dtos
         {
             if (ReportType == OrganisationReportType.ContributorStatement && string.IsNullOrWhiteSpace(ContributorName))
                 yield return new ValidationResult("Contributor name is required for a contributor statement.", new[] { nameof(ContributorName) });
+
+            if (GetSelectedContributionIds().Count > 500)
+                yield return new ValidationResult("Select at most 500 events.", new[] { nameof(ContributionIds) });
 
             if (FromDate.HasValue && ToDate.HasValue && FromDate.Value.Date > ToDate.Value.Date)
                 yield return new ValidationResult("The start of the period must be before its end.", new[] { nameof(FromDate), nameof(ToDate) });
@@ -82,12 +96,24 @@ namespace Money.Management.Services.Organisations.Dtos
     {
         public OrganisationReportType ReportType { get; set; }
         public string Title { get; set; } = null!;
+        /// <summary>The organisation reported on, or "All organisations".</summary>
         public string OrganisationName { get; set; } = null!;
+
+        /// <summary>Selected event names for headings ("A, B, C" or "5 selected events"); null when every event is included.</summary>
         public string? ContributionName { get; set; }
+
+        /// <summary>Every selected event; empty when every event is included.</summary>
+        public List<string> ContributionNames { get; set; } = new();
         public string? ContributorName { get; set; }
         public DateTime? FromDate { get; set; }
         public DateTime? ToDate { get; set; }
         public DateTime GeneratedAt { get; set; }
+
+        /// <summary>Display name of the user who generated the report.</summary>
+        public string? GeneratedBy { get; set; }
+
+        /// <summary>Headline figures for the report's scope (reversed transactions excluded, but counted separately).</summary>
+        public ReportSummaryDto Summary { get; set; } = new();
 
         public List<ReportColumnDto> Columns { get; set; } = new();
         public List<ReportRowDto> Rows { get; set; } = new();
@@ -95,6 +121,27 @@ namespace Money.Management.Services.Organisations.Dtos
 
         /// <summary>Explanations printed under the table, e.g. how reversed transactions are treated.</summary>
         public List<string> Notes { get; set; } = new();
+    }
+
+    public class ReportSummaryDto
+    {
+        public decimal TotalCollected { get; set; }
+        public int PaymentCount { get; set; }
+        public decimal TotalExpenses { get; set; }
+        public int ExpenseCount { get; set; }
+
+        /// <summary>Collected - Expenses.</summary>
+        public decimal AvailableBalance { get; set; }
+
+        /// <summary>Distinct contributor names (case and spacing ignored).</summary>
+        public int ContributorCount { get; set; }
+
+        /// <summary>Events in the report's scope.</summary>
+        public int EventCount { get; set; }
+
+        /// <summary>Reversed payments and expenses in scope: listed for the record, never in the totals above.</summary>
+        public int ReversedCount { get; set; }
+        public decimal ReversedAmount { get; set; }
     }
 
     public static class ReportColumnType
@@ -117,6 +164,9 @@ namespace Money.Management.Services.Organisations.Dtos
 
     public class ReportRowDto
     {
+        /// <summary>The event the row belongs to (null for rows that aren't about one event, e.g. a month).</summary>
+        public Guid? ContributionId { get; set; }
+
         /// <summary>Values in column order: string, decimal, int, DateTime or null.</summary>
         public List<object?> Cells { get; set; } = new();
 
