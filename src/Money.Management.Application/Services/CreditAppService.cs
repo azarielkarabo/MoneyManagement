@@ -321,8 +321,10 @@ namespace Money.Management.Services
         {
             var queryable = await _creditRepository.GetQueryableAsync();
 
-            // Bad payers: loans still owing more than the admin-set grace period past their
-            // expected payback date. This is how a borrower is rated; the loan's status is not involved.
+            // Bad payers: loans still owing where the borrower has either
+            //  - gone more than a month without paying (counted from the issue date if they never paid), or
+            //  - passed their expected payback date by more than the admin-set grace period.
+            // Severity uses whichever of the two is further behind. The loan's status is not involved.
             var graceDays = await SettingProvider.GetAsync(
                 MoneyManagementSettings.BadPayers.GraceDays, MoneyManagementSettings.BadPayers.DefaultGraceDays);
             var highDays = await SettingProvider.GetAsync(
@@ -330,74 +332,101 @@ namespace Money.Management.Services
             var criticalDays = await SettingProvider.GetAsync(
                 MoneyManagementSettings.BadPayers.CriticalDays, MoneyManagementSettings.BadPayers.DefaultCriticalDays);
 
+            // Admins see every lender's bad payers; a lender sees only their own.
+            var lenderId = await GetLenderScopeAsync();
             var today = DateTime.UtcNow.Date;
             var latestQualifyingDueDate = today.AddDays(-graceDays);
+            var oneMonthAgo = today.AddMonths(-1);
+
             queryable = queryable.Where(l =>
+                (lenderId == null || l.LenderId == lenderId) &&
                 l.OutstandingAmount > 0 &&
-                l.DueDate < latestQualifyingDueDate &&
                 l.Status != CreditStatus.PaidOff &&
                 l.Status != CreditStatus.Cancelled &&
                 l.Status != CreditStatus.Rejected);
 
-            var credits = await AsyncExecuter.ToListAsync(queryable);
+            var openCredits = await AsyncExecuter.ToListAsync(queryable);
+            var creditIds = openCredits.Select(c => c.Id).ToList();
+
+            var paymentQuery = await _paymentRepository.GetQueryableAsync();
+            var payments = await AsyncExecuter.ToListAsync(paymentQuery
+                .Where(p => creditIds.Contains(p.CreditId))
+                .Select(p => new { p.CreditId, p.PaymentDate, p.Amount }));
+            var lastPayments = payments
+                .GroupBy(p => p.CreditId)
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.PaymentDate).First());
+
+            var rows = openCredits
+                .Select(credit =>
+                {
+                    lastPayments.TryGetValue(credit.Id, out var lastPayment);
+                    var lastActivity = (lastPayment?.PaymentDate ?? credit.IssuedDate).Date;
+                    var daysPastDue = Math.Max(0, (today - credit.DueDate.Date).Days);
+                    var daysWithoutPayment = Math.Max(0, (today - lastActivity).Days);
+                    return new
+                    {
+                        Credit = credit,
+                        LastPayment = lastPayment,
+                        DaysPastDue = daysPastDue,
+                        DaysWithoutPayment = daysWithoutPayment,
+                        IsPastDue = credit.DueDate.Date < latestQualifyingDueDate,
+                        NoRecentPayment = lastActivity < oneMonthAgo,
+                        DaysBehind = Math.Max(daysPastDue, daysWithoutPayment)
+                    };
+                })
+                .Where(r => r.IsPastDue || r.NoRecentPayment)
+                .ToList();
 
             if (input.MinDaysOverdue.HasValue)
             {
-                credits = credits.Where(l =>
-                    (DateTime.UtcNow.Date - l.DueDate.Date).Days >= input.MinDaysOverdue.Value
-                ).ToList();
+                rows = rows.Where(r => r.DaysBehind >= input.MinDaysOverdue.Value).ToList();
             }
 
             if (input.MaxDaysOverdue.HasValue)
             {
-                credits = credits.Where(l =>
-                    (DateTime.UtcNow.Date - l.DueDate.Date).Days <= input.MaxDaysOverdue.Value
-                ).ToList();
+                rows = rows.Where(r => r.DaysBehind <= input.MaxDaysOverdue.Value).ToList();
             }
 
-            var totalCount = credits.Count;
+            var totalCount = rows.Count;
 
-            // Apply sorting and paging
-            credits = credits
-                .OrderByDescending(l => (DateTime.UtcNow.Date - l.DueDate.Date).Days)
+            rows = rows
+                .OrderByDescending(r => r.DaysBehind)
                 .Skip(input.SkipCount)
                 .Take(input.MaxResultCount)
                 .ToList();
 
-            // Map to DTO with additional info
-            var dtos = new List<OverdueCreditDto>();
-            foreach (var credit in credits)
+            var borrowerIds = rows.Select(r => r.Credit.BorrowerId).Distinct().ToList();
+            var borrowers = (await _borrowerRepository.GetListAsync(b => borrowerIds.Contains(b.Id)))
+                .ToDictionary(b => b.Id);
+
+            var dtos = rows.Select(r =>
             {
-                var borrower = await _borrowerRepository.GetAsync(credit.BorrowerId);
-                var lastPayment = (await _paymentRepository.GetQueryableAsync())
-                    .OrderByDescending(p => p.PaymentDate)
-                    .FirstOrDefault(p => p.CreditId == credit.Id);
-
-                var daysOverdue = (DateTime.UtcNow.Date - credit.DueDate.Date).Days;
-
-                var dto = new OverdueCreditDto
+                var credit = r.Credit;
+                borrowers.TryGetValue(credit.BorrowerId, out var borrower);
+                return new OverdueCreditDto
                 {
                     Id = credit.Id,
                     BorrowerId = credit.BorrowerId,
-                    BorrowerName = borrower.FullName,
-                    BorrowerPhone = borrower.PhoneNumber,
+                    BorrowerName = borrower?.FullName ?? "Unknown borrower",
+                    BorrowerPhone = borrower?.PhoneNumber,
                     TotalAmount = credit.TotalAmount,
                     OutstandingAmount = credit.OutstandingAmount,
                     AmountPaid = credit.AmountPaid,
                     DueDate = credit.DueDate,
-                    DaysOverdue = daysOverdue,
-                    Severity = daysOverdue >= criticalDays ? OverdueSeverity.Critical
-                        : daysOverdue >= highDays ? OverdueSeverity.High
+                    DaysOverdue = r.DaysPastDue,
+                    DaysWithoutPayment = r.DaysWithoutPayment,
+                    IsPastDue = r.IsPastDue,
+                    NoPaymentForOverAMonth = r.NoRecentPayment,
+                    Severity = r.DaysBehind >= criticalDays ? OverdueSeverity.Critical
+                        : r.DaysBehind >= highDays ? OverdueSeverity.High
                         : OverdueSeverity.Medium,
-                    LastPaymentDate = lastPayment?.PaymentDate,
-                    LastPaymentAmount = lastPayment?.Amount,
+                    LastPaymentDate = r.LastPayment?.PaymentDate,
+                    LastPaymentAmount = r.LastPayment?.Amount,
                     PaymentProgress = credit.TotalAmount > 0
                         ? (credit.AmountPaid / credit.TotalAmount) * 100
                         : 0
                 };
-
-                dtos.Add(dto);
-            }
+            }).ToList();
 
             return new PagedResultDto<OverdueCreditDto>(totalCount, dtos);
         }
