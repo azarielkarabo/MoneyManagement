@@ -25,6 +25,9 @@ namespace Money.Management.Entities
         public Credit Credit { get; set; }
         public Borrower Borrower { get; set; }
 
+        // The part that went towards the loan; anything above the balance at the time was overpaid.
+        public decimal GetAppliedAmount() => PreviousOutstanding > 0 ? Math.Min(Amount, PreviousOutstanding) : Amount;
+
         protected Payment()
         {
         }
@@ -49,7 +52,7 @@ namespace Money.Management.Entities
             Amount = amount;
             PaymentDate = paymentDate;
             PreviousOutstanding = previousOutstanding;
-            NewOutstanding = previousOutstanding - amount;
+            NewOutstanding = Math.Max(0, previousOutstanding - amount);
             Method = method;
             Description = description;
         }

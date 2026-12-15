@@ -108,7 +108,7 @@ namespace Money.Management.Entities
 
         // Lends more money on this loan at its own interest rate. The interest on the extra
         // amount is added as-is; InterestRate becomes the overall (blended) rate for display.
-        // A settled loan becomes active again.
+        // Only active loans are topped up; CreditAppService.TopUpAsync checks that.
         // Returns the interest charged on the extra amount.
         public decimal TopUp(decimal amount, decimal interestRate)
         {
@@ -128,8 +128,7 @@ namespace Money.Management.Entities
             TotalAmount = PrincipalAmount + InterestAmount;
             OutstandingAmount = TotalAmount - AmountPaid;
 
-            if (OutstandingAmount > 0 &&
-                (Status == CreditStatus.PaidOff || Status == CreditStatus.Approved || Status == CreditStatus.Overdue))
+            if (OutstandingAmount > 0 && Status == CreditStatus.Overdue)
             {
                 Status = CreditStatus.Active;
             }

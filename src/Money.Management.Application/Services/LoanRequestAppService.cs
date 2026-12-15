@@ -29,6 +29,7 @@ namespace Money.Management.Services
         private readonly IRepository<Credit, Guid> _creditRepository;
         private readonly IRepository<IdentityUser, Guid> _userRepository;
         private readonly BorrowerManager _borrowerManager;
+        private readonly CreditManager _creditManager;
         private readonly LenderManager _lenderManager;
 
         public LoanRequestAppService(
@@ -38,6 +39,7 @@ namespace Money.Management.Services
             IRepository<Credit, Guid> creditRepository,
             IRepository<IdentityUser, Guid> userRepository,
             BorrowerManager borrowerManager,
+            CreditManager creditManager,
             LenderManager lenderManager)
         {
             _requestRepository = requestRepository;
@@ -46,6 +48,7 @@ namespace Money.Management.Services
             _creditRepository = creditRepository;
             _userRepository = userRepository;
             _borrowerManager = borrowerManager;
+            _creditManager = creditManager;
             _lenderManager = lenderManager;
         }
 
@@ -144,6 +147,7 @@ namespace Money.Management.Services
             var request = await GetReviewableAsync(id);
 
             var borrower = await FindOrCreateBorrowerAsync(request);
+            await _creditManager.EnsureNoOpenLoanAsync(borrower.Id);
 
             var credit = new Credit(
                 GuidGenerator.Create(),

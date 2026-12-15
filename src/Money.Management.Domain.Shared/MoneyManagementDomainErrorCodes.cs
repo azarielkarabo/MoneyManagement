@@ -4,6 +4,10 @@ public static class MoneyManagementDomainErrorCodes
 {
     /* You can add your business exception error codes here, as constants */
 
+    // ── Loans ────────────────────────────────────────────────────────────────
+    /// <summary>The borrower still has a loan that is not closed. The frontend offers a top-up on this code.</summary>
+    public const string BorrowerHasOpenLoan = "MoneyManagement:Credits:BorrowerHasOpenLoan";
+
     // ── Organisations / Contributions ────────────────────────────────────────
     public const string InvalidContributionAmount = "MoneyManagement:Organisations:InvalidAmount";
     public const string InvalidContributionDates = "MoneyManagement:Organisations:InvalidDates";

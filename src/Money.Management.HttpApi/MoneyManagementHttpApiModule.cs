@@ -43,6 +43,7 @@ public class MoneyManagementHttpApiModule : AbpModule
                 options.Map(code, HttpStatusCode.Conflict);
 
             options.Map(MoneyManagementDomainErrorCodes.ContributorNotFound, HttpStatusCode.NotFound);
+            options.Map(MoneyManagementDomainErrorCodes.BorrowerHasOpenLoan, HttpStatusCode.Conflict);
         });
     }
 

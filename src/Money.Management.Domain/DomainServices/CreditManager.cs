@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Volo.Abp;
 using Volo.Abp.Domain.Repositories;
 using Volo.Abp.Domain.Services;
 using Volo.Abp.EventBus.Local;
@@ -82,6 +83,30 @@ namespace Money.Management.DomainServices
             return credit;
         }
 
+        /// <summary>
+        /// A borrower can only have one open loan at a time; extra money goes on that loan as a top-up.
+        /// Open means it still has a balance and was not paid off, rejected, cancelled or written off
+        /// (the same rule as isOpenLoan on the frontend).
+        /// </summary>
+        public async Task EnsureNoOpenLoanAsync(Guid borrowerId)
+        {
+            var openLoan = await _creditRepository.FirstOrDefaultAsync(c =>
+                c.BorrowerId == borrowerId &&
+                c.OutstandingAmount > 0 &&
+                c.Status != CreditStatus.PaidOff &&
+                c.Status != CreditStatus.Rejected &&
+                c.Status != CreditStatus.Cancelled &&
+                c.Status != CreditStatus.WriteOff);
+
+            if (openLoan != null)
+            {
+                throw new UserFriendlyException(
+                        "This borrower already has a loan that is not closed. Top up that loan instead of creating a new one.",
+                        MoneyManagementDomainErrorCodes.BorrowerHasOpenLoan)
+                    .WithData("BorrowerId", borrowerId);
+            }
+        }
+
         public async Task RecordPaymentAsync(Guid creditId, decimal amount)
         {
             var credit = await _creditRepository.GetAsync(creditId);
@@ -91,12 +116,10 @@ namespace Money.Management.DomainServices
                 throw new InvalidPaymentAmountException(amount);
             }
 
-            if (amount > credit.OutstandingAmount)
+            // More than the balance is fine: the loan is closed and AmountPaid keeps the full amount received.
+            if (credit.OutstandingAmount <= 0)
             {
-                throw new PaymentExceedsOutstandingException(
-                    amount,
-                    credit.OutstandingAmount
-                );
+                throw new UserFriendlyException("This loan has nothing left to pay.");
             }
 
             if (credit.Status == CreditStatus.Suspended || credit.Status == CreditStatus.Rejected)

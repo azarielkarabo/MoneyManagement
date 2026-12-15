@@ -7,6 +7,7 @@ using Money.Management.Services.Payments;
 using Money.Management.Services.Payments.Dtos;
 using Microsoft.AspNetCore.Authorization;
 using System;
+using Volo.Abp;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -141,12 +142,10 @@ namespace Money.Management.Services
                 throw new UnauthorizedAccessException("You do not have permission to record payment for this credit.");
             }
 
-            // Validate payment amount doesn't exceed outstanding
-            if (input.Amount > credit.OutstandingAmount)
+            // Paying more than is owed is allowed (it closes the loan), but something must be owed.
+            if (credit.OutstandingAmount <= 0)
             {
-                throw new PaymentExceedsOutstandingException(
-                    input.Amount,
-                    credit.OutstandingAmount);
+                throw new UserFriendlyException("This loan has nothing left to pay.");
             }
 
             // Validate payment amount is positive
@@ -206,8 +205,9 @@ namespace Money.Management.Services
             }
 
             // Reverse payment on credit
+            // Worked out from the totals: adding the amount back would be wrong for an overpayment.
             credit.AmountPaid -= payment.Amount;
-            credit.OutstandingAmount += payment.Amount;
+            credit.OutstandingAmount = Math.Max(0, credit.TotalAmount - credit.AmountPaid);
 
             // Update credit status
             // The expected payback date never changes the status; it only rates the borrower.

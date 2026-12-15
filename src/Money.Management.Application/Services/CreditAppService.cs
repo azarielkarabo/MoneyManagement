@@ -25,6 +25,7 @@ namespace Money.Management.Services
         private readonly IRepository<Borrower, Guid> _borrowerRepository;
         private readonly IRepository<Payment, Guid> _paymentRepository;
         private readonly IRepository<CreditTopUp, Guid> _topUpRepository;
+        private readonly CreditManager _creditManager;
         private readonly LenderManager _lenderManager;
 
         public CreditAppService(
@@ -32,7 +33,7 @@ namespace Money.Management.Services
             IRepository<Borrower, Guid> borrowerRepository,
             IRepository<Payment, Guid> paymentRepository,
             IRepository<CreditTopUp, Guid> topUpRepository,
-            CreditManager MoneyManager,
+            CreditManager creditManager,
             BorrowerManager borrowerManager,
             LenderManager lenderManager)
         {
@@ -40,6 +41,7 @@ namespace Money.Management.Services
             _borrowerRepository = borrowerRepository;
             _paymentRepository = paymentRepository;
             _topUpRepository = topUpRepository;
+            _creditManager = creditManager;
             _lenderManager = lenderManager;
         }
 
@@ -147,6 +149,8 @@ namespace Money.Management.Services
         {
             EnsureNotAdmin();
             var lenderId = await GetCurrentLenderIdAsync(); // only a lender can create a loan
+            await _creditManager.EnsureNoOpenLoanAsync(input.BorrowerId);
+
             var credit = new Credit(
                 GuidGenerator.Create(),
                 input.BorrowerId,
@@ -240,9 +244,12 @@ namespace Money.Management.Services
             EnsureNotAdmin();
             var credit = await _creditRepository.GetAsync(id);
 
-            if (credit.Status == CreditStatus.Cancelled || credit.Status == CreditStatus.Defaulted)
+            // Overdue is an old status for active loans that are late; the background job moves them back to Active.
+            if (credit.Status != CreditStatus.Active && credit.Status != CreditStatus.Overdue)
             {
-                throw new UserFriendlyException("A cancelled or defaulted loan cannot be topped up.");
+                throw new UserFriendlyException(credit.Status == CreditStatus.PaidOff
+                    ? "This loan is paid off and cannot be topped up. Create a new loan instead."
+                    : "Only an active loan can be topped up.");
             }
 
             var topUpRate = input.InterestRate!.Value;
@@ -293,6 +300,55 @@ namespace Money.Management.Services
                 Note = t.Note,
                 CreationTime = t.CreationTime,
             }).ToList());
+        }
+
+        /// <summary>
+        /// The rate normally charged to a borrower: the one used most often across their loans and
+        /// top-ups, the latest one on a tie.
+        /// </summary>
+        [Authorize(MoneyManagementPermissions.Credits.Default)]
+        public async Task<UsualInterestRateDto> GetUsualInterestRateAsync(Guid borrowerId)
+        {
+            var lenderId = await GetLenderScopeAsync();
+            var credits = await _creditRepository.GetListAsync(c =>
+                c.BorrowerId == borrowerId &&
+                (lenderId == null || c.LenderId == lenderId) &&
+                c.Status != CreditStatus.Rejected &&
+                c.Status != CreditStatus.Cancelled);
+
+            var creditIds = credits.Select(c => c.Id).ToList();
+            var topUpsByCredit = (await _topUpRepository.GetListAsync(t => creditIds.Contains(t.CreditId)))
+                .ToLookup(t => t.CreditId);
+
+            var rates = credits
+                .Select(c => (Rate: OriginalRate(c, topUpsByCredit[c.Id].ToList()), Date: c.IssuedDate))
+                .Concat(topUpsByCredit.SelectMany(g => g).Select(t => (Rate: t.InterestRate, Date: t.TopUpDate)))
+                .ToList();
+
+            var usual = rates
+                .GroupBy(r => r.Rate)
+                .OrderByDescending(g => g.Count())
+                .ThenByDescending(g => g.Max(r => r.Date))
+                .FirstOrDefault();
+
+            return new UsualInterestRateDto
+            {
+                Rate = usual?.Key,
+                TimesUsed = usual?.Count() ?? 0,
+                TotalCount = rates.Count,
+            };
+        }
+
+        // Credit.InterestRate becomes a blend once a loan is topped up, so take the top-ups off to
+        // get the rate the loan started with.
+        private static decimal OriginalRate(Credit credit, List<CreditTopUp> topUps)
+        {
+            var principal = credit.PrincipalAmount - topUps.Sum(t => t.Amount);
+            var interest = credit.InterestAmount - topUps.Sum(t => t.InterestAmount);
+            // Editing a topped-up loan can leave amounts that no longer split up; use its stored rate then.
+            return topUps.Count == 0 || principal <= 0 || interest < 0
+                ? credit.InterestRate
+                : Math.Round(interest / principal * 100, 2);
         }
 
         [Authorize(MoneyManagementPermissions.Credits.Delete)]

@@ -169,7 +169,7 @@ namespace Money.Management.Services
 
             var received = payments.Where(p => p.PaymentDate >= monthStart && p.PaymentDate < monthEnd).ToList();
             var receivedAmount = received.Sum(p => p.Amount);
-            var earned = received.Sum(p => creditById.TryGetValue(p.CreditId, out var c) ? p.Amount * ProfitShare(c) : 0);
+            var earned = received.Sum(p => creditById.TryGetValue(p.CreditId, out var c) ? p.GetAppliedAmount() * ProfitShare(c) : 0);
 
             var open = credits.Where(c => Receivable(c) > 0).ToList();
             var dueThisMonth = open.Where(c => c.DueDate >= monthStart && c.DueDate < monthEnd).ToList();
