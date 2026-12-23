@@ -302,6 +302,38 @@ namespace Money.Management.Services
             }).ToList());
         }
 
+        // The parts of a loan, the original amount then each top-up, with what is still owed on each.
+        [Authorize(MoneyManagementPermissions.Credits.Default)]
+        public async Task<ListResultDto<CreditPortionDto>> GetPortionsAsync(Guid id)
+        {
+            var credit = await _creditRepository.GetAsync(id);
+            var lenderId = await GetLenderScopeAsync();
+            if (lenderId != null && credit.LenderId != lenderId)
+            {
+                throw new UnauthorizedAccessException("You do not have permission to view this loan.");
+            }
+
+            var topUps = await _topUpRepository.GetListAsync(t => t.CreditId == id);
+            var payments = await _paymentRepository.GetListAsync(p => p.CreditId == id);
+
+            return new ListResultDto<CreditPortionDto>(CreditPortionCalculator.Calculate(credit, topUps, payments)
+                .Select(p => new CreditPortionDto
+                {
+                    Id = p.Id,
+                    CreditId = credit.Id,
+                    IsOriginal = p.IsOriginal,
+                    Date = p.Date,
+                    Amount = p.Amount,
+                    InterestRate = p.InterestRate,
+                    InterestAmount = p.InterestAmount,
+                    InterestOnRemaining = p.InterestOnRemaining,
+                    TotalDue = p.TotalDue,
+                    Paid = p.Paid,
+                    Outstanding = p.Outstanding,
+                    Note = p.Note,
+                }).ToList());
+        }
+
         /// <summary>
         /// The rate normally charged to a borrower: the one used most often across their loans and
         /// top-ups, the latest one on a tie.
@@ -319,9 +351,12 @@ namespace Money.Management.Services
             var creditIds = credits.Select(c => c.Id).ToList();
             var topUpsByCredit = (await _topUpRepository.GetListAsync(t => creditIds.Contains(t.CreditId)))
                 .ToLookup(t => t.CreditId);
+            var chargedByCredit = (await _paymentRepository.GetListAsync(p => creditIds.Contains(p.CreditId) && p.InterestAdded > 0))
+                .GroupBy(p => p.CreditId)
+                .ToDictionary(g => g.Key, g => g.Sum(p => p.InterestAdded));
 
             var rates = credits
-                .Select(c => (Rate: OriginalRate(c, topUpsByCredit[c.Id].ToList()), Date: c.IssuedDate))
+                .Select(c => (Rate: OriginalRate(c, topUpsByCredit[c.Id].ToList(), chargedByCredit.GetValueOrDefault(c.Id)), Date: c.IssuedDate))
                 .Concat(topUpsByCredit.SelectMany(g => g).Select(t => (Rate: t.InterestRate, Date: t.TopUpDate)))
                 .ToList();
 
@@ -340,11 +375,11 @@ namespace Money.Management.Services
         }
 
         // Credit.InterestRate becomes a blend once a loan is topped up, so take the top-ups off to
-        // get the rate the loan started with.
-        private static decimal OriginalRate(Credit credit, List<CreditTopUp> topUps)
+        // get the rate the loan started with. Interest charged on unpaid remainders is taken off too.
+        private static decimal OriginalRate(Credit credit, List<CreditTopUp> topUps, decimal chargedInterest)
         {
             var principal = credit.PrincipalAmount - topUps.Sum(t => t.Amount);
-            var interest = credit.InterestAmount - topUps.Sum(t => t.InterestAmount);
+            var interest = credit.InterestAmount - topUps.Sum(t => t.InterestAmount) - chargedInterest;
             // Editing a topped-up loan can leave amounts that no longer split up; use its stored rate then.
             return topUps.Count == 0 || principal <= 0 || interest < 0
                 ? credit.InterestRate

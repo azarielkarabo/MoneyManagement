@@ -24,6 +24,7 @@ namespace Money.Management.Services
         private readonly IRepository<Payment, Guid> _paymentRepository;
         private readonly IRepository<Credit, Guid> _creditRepository;
         private readonly IRepository<Borrower, Guid> _borrowerRepository;
+        private readonly IRepository<CreditTopUp, Guid> _topUpRepository;
         private readonly CreditManager _creditManager;
         private readonly BorrowerManager _borrowerManager;
         private readonly LenderManager _lenderManager;
@@ -33,6 +34,7 @@ namespace Money.Management.Services
             IRepository<Payment, Guid> paymentRepository,
             IRepository<Credit, Guid> creditRepository,
             IRepository<Borrower, Guid> borrowerRepository,
+            IRepository<CreditTopUp, Guid> topUpRepository,
             CreditManager creditManager,
             BorrowerManager borrowerManager,
             LenderManager lenderManager,
@@ -41,6 +43,7 @@ namespace Money.Management.Services
             _paymentRepository = paymentRepository;
             _creditRepository = creditRepository;
             _borrowerRepository = borrowerRepository;
+            _topUpRepository = topUpRepository;
             _creditManager = creditManager;
             _borrowerManager = borrowerManager;
             _lenderManager = lenderManager;
@@ -160,6 +163,30 @@ namespace Money.Management.Services
                 throw new InvalidOperationException($"Cannot record payment on a {credit.Status} credit.");
             }
 
+            // A payment may be for one part of the loan (the original amount or a top-up).
+            // What is left on that part, or on the whole loan, decides any interest on the remainder.
+            var remainingAfter = Math.Max(0, credit.OutstandingAmount - input.Amount);
+            if (input.PortionId.HasValue)
+            {
+                var portions = CreditPortionCalculator.Calculate(
+                    credit,
+                    await _topUpRepository.GetListAsync(t => t.CreditId == credit.Id),
+                    await _paymentRepository.GetListAsync(p => p.CreditId == credit.Id));
+                var portion = portions.FirstOrDefault(p => p.Id == input.PortionId.Value)
+                    ?? throw new UserFriendlyException("That part of the loan was not found on this loan.");
+                if (portion.Outstanding <= 0)
+                {
+                    throw new UserFriendlyException(portion.IsOriginal
+                        ? "The original loan amount is already paid off. Pay a top-up or the whole loan instead."
+                        : "This top-up is already paid off. Pay another top-up or the whole loan instead.");
+                }
+                remainingAfter = Math.Max(0, portion.Outstanding - input.Amount);
+            }
+
+            var interestAdded = input.RemainingInterestRate is > 0 && remainingAfter > 0
+                ? Math.Round(remainingAfter * (input.RemainingInterestRate.Value / 100), 2)
+                : 0m;
+
             // Get borrower for reference
             var borrower = await _borrowerRepository.GetAsync(credit.BorrowerId);
 
@@ -175,12 +202,21 @@ namespace Money.Management.Services
                 credit.OutstandingAmount,
                 input.Method,
                 input.Description
-            );
+            )
+            {
+                PortionId = input.PortionId,
+                RemainingInterestRate = interestAdded > 0 ? input.RemainingInterestRate : null,
+                InterestAdded = interestAdded,
+            };
+            // The balance after this payment includes the interest charged on what is left.
+            payment.NewOutstanding += interestAdded;
 
             await _paymentRepository.InsertAsync(payment);
 
             // Use domain service to record payment on credit
             await _creditManager.RecordPaymentAsync(input.CreditId, input.Amount);
+            credit.AddInterestOnRemaining(interestAdded);
+            await _creditRepository.UpdateAsync(credit);
 
             // Update borrower financials using domain service
             await _borrowerManager.UpdateFinancialSummaryAsync(credit.BorrowerId);
@@ -208,6 +244,8 @@ namespace Money.Management.Services
             // Worked out from the totals: adding the amount back would be wrong for an overpayment.
             credit.AmountPaid -= payment.Amount;
             credit.OutstandingAmount = Math.Max(0, credit.TotalAmount - credit.AmountPaid);
+            // Interest charged on the remainder came with this payment, so it goes too.
+            credit.RemoveInterestOnRemaining(payment.InterestAdded);
 
             // Update credit status
             // The expected payback date never changes the status; it only rates the borrower.

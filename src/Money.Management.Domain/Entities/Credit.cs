@@ -136,6 +136,29 @@ namespace Money.Management.Entities
             return extraInterest;
         }
 
+        // Interest charged on what is left unpaid after a part payment, when the lender and
+        // borrower agree to it. It is added to the balance; InterestRate (the lending rate) is unchanged.
+        public void AddInterestOnRemaining(decimal interest)
+        {
+            if (interest <= 0) return;
+            InterestAmount += interest;
+            TotalAmount += interest;
+            OutstandingAmount = TotalAmount - AmountPaid;
+            if (OutstandingAmount > 0 && Status == CreditStatus.PaidOff)
+            {
+                Status = CreditStatus.Active;
+            }
+        }
+
+        // Takes back interest added by AddInterestOnRemaining, when its payment is deleted.
+        public void RemoveInterestOnRemaining(decimal interest)
+        {
+            if (interest <= 0) return;
+            InterestAmount = Math.Max(0, InterestAmount - interest);
+            TotalAmount = PrincipalAmount + InterestAmount;
+            OutstandingAmount = Math.Max(0, TotalAmount - AmountPaid);
+        }
+
         // Loans are no longer marked Overdue by date (see IsLate). This moves loans that were
         // marked Overdue in the past back to Active; the background job calls it.
         public void CheckOverdueStatus()

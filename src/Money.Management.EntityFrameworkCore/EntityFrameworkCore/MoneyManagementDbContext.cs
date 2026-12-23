@@ -364,6 +364,15 @@ public class MoneyManagementDbContext :
                 .IsRequired()
                 .HasColumnType("decimal(18,2)");
 
+            b.Property(x => x.RemainingInterestRate)
+                .HasColumnType("decimal(5,2)");
+
+            b.Property(x => x.InterestAdded)
+                .IsRequired()
+                .HasColumnType("decimal(18,2)");
+
+            b.HasIndex(x => x.PortionId);
+
 
             b.HasOne(x => x.Borrower)
                 .WithMany(x => x.Payments)

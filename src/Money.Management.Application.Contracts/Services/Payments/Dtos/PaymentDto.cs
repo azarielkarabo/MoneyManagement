@@ -15,5 +15,8 @@ namespace Money.Management.Services.Payments.Dtos
         public decimal NewOutstanding { get; set; }
         public string Description { get; set; }
         public PaymentMethod Method { get; set; }
+        public Guid? PortionId { get; set; }
+        public decimal? RemainingInterestRate { get; set; }
+        public decimal InterestAdded { get; set; }
     }
 }

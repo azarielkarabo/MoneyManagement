@@ -20,6 +20,19 @@ namespace Money.Management.Entities
         public string? Description { get; set; }
         public PaymentMethod Method { get; set; }
 
+        /// <summary>
+        /// The part of the loan this payment was meant for: the loan's own id for the original
+        /// amount, a top-up's id for that top-up, or null for a payment on the whole loan.
+        /// See <see cref="DomainServices.CreditPortionCalculator"/>.
+        /// </summary>
+        public Guid? PortionId { get; set; }
+
+        /// <summary>Rate (%) agreed to charge on what was left unpaid after this payment, if any.</summary>
+        public decimal? RemainingInterestRate { get; set; }
+
+        /// <summary>Interest added to the loan on the unpaid remainder (0 when none was charged).</summary>
+        public decimal InterestAdded { get; set; }
+
         // Navigation properties
         public Lender Lender { get; set; }
         public Credit Credit { get; set; }

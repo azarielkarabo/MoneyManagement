@@ -14,6 +14,7 @@ namespace Money.Management.Services.credits
         Task<CreditDto> UpdateAsync(Guid id, UpdateCreditDto input);
         Task<CreditDto> TopUpAsync(Guid id, TopUpCreditDto input);
         Task<ListResultDto<CreditTopUpDto>> GetTopUpsAsync(Guid id);
+        Task<ListResultDto<CreditPortionDto>> GetPortionsAsync(Guid id);
         Task<UsualInterestRateDto> GetUsualInterestRateAsync(Guid borrowerId);
         Task DeleteAsync(Guid id);
         Task<PagedResultDto<OverdueCreditDto>> GetOverdueMoneysAsync(GetOverdueCreditsInput input);

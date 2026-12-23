@@ -68,7 +68,8 @@ namespace Money.Management.Profiles
                 .ForMember(dest => dest.BorrowerId, opt => opt.Ignore()) // Set by service
                 .ForMember(dest => dest.BorrowerName, opt => opt.Ignore()) // Set by service
                 .ForMember(dest => dest.PreviousOutstanding, opt => opt.Ignore()) // Set by service
-                .ForMember(dest => dest.NewOutstanding, opt => opt.Ignore()); // Calculated by service
+                .ForMember(dest => dest.NewOutstanding, opt => opt.Ignore()) // Calculated by service
+                .ForMember(dest => dest.InterestAdded, opt => opt.Ignore()); // Calculated by service
 
             // ============ Lender Mappings ============
             // Lender has private setters; AutoMapper reads via getters.

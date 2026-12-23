@@ -1880,6 +1880,9 @@ namespace Money.Management.Migrations
                         .HasColumnType("nvarchar(max)")
                         .HasColumnName("ExtraProperties");
 
+                    b.Property<decimal>("InterestAdded")
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<bool>("IsDeleted")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bit")
@@ -1906,8 +1909,14 @@ namespace Money.Management.Migrations
                     b.Property<DateTime>("PaymentDate")
                         .HasColumnType("datetime2");
 
+                    b.Property<Guid?>("PortionId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<decimal>("PreviousOutstanding")
                         .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal?>("RemainingInterestRate")
+                        .HasColumnType("decimal(5,2)");
 
                     b.HasKey("Id");
 
@@ -1920,6 +1929,8 @@ namespace Money.Management.Migrations
                     b.HasIndex("Method");
 
                     b.HasIndex("PaymentDate");
+
+                    b.HasIndex("PortionId");
 
                     b.HasIndex("BorrowerId", "PaymentDate");
 
